@@ -1,0 +1,64 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover,user-scalable=no">
+<meta name="description" content="One long snowboard run from a windy peak to a quiet village.">
+<meta name="theme-color" content="#16264d">
+<title>First Light</title>
+<link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'><rect width='32' height='32' rx='8' fill='%2316264d'/><circle cx='20' cy='12' r='5' fill='%23ffc27a'/><path d='M0 27 11 13l7 8 4-4 10 10v5H0z' fill='white'/></svg>">
+<link rel="stylesheet" href="/src/style.css">
+</head>
+<body data-state="load">
+<canvas id="view"></canvas>
+<div id="veil"></div>
+
+<div id="hud">
+  <div id="points"><b>0</b><span id="clock"></span><div id="combo"><em></em><i></i></div></div>
+  <div id="speed"><b>0</b><span>km/h</span><small id="snow"></small></div>
+</div>
+<button id="pauseBtn" aria-label="Pause"><i></i><i></i></button>
+<div id="trick" aria-live="polite"></div>
+<div id="hint"></div>
+<div id="ring"><i></i></div>
+<div id="tag"></div>
+
+<main id="menu" class="panel">
+  <h1>First Light</h1>
+  <div class="modes">
+    <button class="go" id="goScore"><b>Score Run</b><span id="best"></span></button>
+    <button class="go" id="goFree"><b>Free Ride</b></button>
+  </div>
+  <div class="sky">
+    <div id="arc" role="radiogroup" aria-label="Time of day">
+      <svg viewBox="0 0 260 96" aria-hidden="true"><path d="M22 78 A108 74 0 0 1 238 78"/><line x1="0" y1="78" x2="260" y2="78"/><g id="orb"><circle r="11"/><circle class="bite" r="10" cx="6" cy="-4"/></g></svg>
+      <button data-day="sunrise" role="radio" aria-label="Sunrise"></button><button data-day="noon" role="radio" aria-label="Noon"></button><button data-day="sunset" role="radio" aria-label="Sunset"></button><button data-day="night" role="radio" aria-label="Night"></button>
+      <output id="dayName"></output>
+    </div>
+    <div id="weather" role="radiogroup" aria-label="Weather">
+      <button data-w="clear" role="radio">Clear</button><button data-w="snow" role="radio">Snow</button><button data-w="storm" role="radio">Storm</button>
+    </div>
+  </div>
+  <nav><button data-open="settings">Settings</button><button data-open="credits">Credits</button></nav>
+</main>
+
+<section id="paused" class="panel"><h2>Paused</h2><div class="modes"><button class="go" id="resume"><b>Resume</b></button><button class="go" data-do="again"><b>Restart</b></button></div><nav><button data-open="settings">Settings</button><button data-do="menu">Menu</button></nav></section>
+
+<section id="done" class="panel"><h2 id="result"></h2><p id="newBest"></p><dl id="facts"></dl><div class="modes"><button class="go" id="again" data-do="again"><b>Ride again</b></button><button class="go" data-do="menu"><b>Menu</b></button></div></section>
+
+<section id="settings" class="panel over"><h2>Settings</h2>
+  <label>Sound<input id="vSound" type="range" min="0" max="10" step="1"></label>
+  <label>Music<input id="vMusic" type="range" min="0" max="10" step="1"></label>
+  <div class="row"><span>Quality</span><div id="quality" class="seg" role="radiogroup" aria-label="Quality"><button data-q="auto" role="radio">Auto</button><button data-q="low" role="radio">Low</button><button data-q="medium" role="radio">Medium</button><button data-q="high" role="radio">High</button></div></div>
+  <div class="row" id="fullRow"><span>Full screen</span><div class="seg"><button id="full">Turn on</button></div></div>
+  <nav><button data-do="back">Back</button></nav></section>
+
+<section id="credits" class="panel over"><h2>Credits</h2>
+  <p>The mountain, rider, trees, houses, sound and music were all made in code for this game. No outside pictures, models or recordings.</p>
+  <p>3D drawing by <strong>Three.js</strong>, © 2010–2026 three.js authors, MIT licence:</p><pre id="mit"></pre>
+  <nav><button data-do="back">Back</button></nav></section>
+
+<div id="load"><b>First Light</b><div><i></i></div></div>
+<script type="module" src="/src/main.ts"></script>
+</body>
+</html>

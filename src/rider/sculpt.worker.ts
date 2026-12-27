@@ -37,31 +37,34 @@ function tube(rows: number[][], round = 2.5) {
   return smax((q - 1) * Math.min(d, w), Math.max(rows[0][0] - ly, ly - rows[n - 1][0]), 0.03);
 }
 /** Real cloth creases: rounded rolls with tight valleys between them. They run round the limb, slant, fork and die out. */
-function rolls(t: number, ang: number, seed: number, freq: number, slant: number) {
+function rolls(t: number, ang: number, seed: number, freq: number, slant: number, soft = 0.012) {
   const s = Math.sin(ang), c = Math.cos(ang), warp = noise(t * freq * 0.35 + seed * 3.1, c * 1.3 + s * 0.8 + seed) * 0.95;
   const ph = t * freq + slant * Math.sin(ang + seed) + warp, live = smooth(-0.28, 0.22, noise(t * freq * 0.28 + seed * 5.3 + s * 0.9, c * 1.5 - seed * 1.7));
-  return (Math.sqrt(Math.abs(Math.sin(Math.PI * ph)) + 0.015) - 0.72) * live;
+  return (Math.sqrt(Math.sqrt(Math.sin(Math.PI * ph) ** 2 + soft)) - 0.72) * live;   // `soft` rounds the valleys, so the mesh can follow them
 }
 
+/** How deep the last jacket sample lies under the outside of the cloth: ~0 outside, the cloth thickness on the lining. */
+let deep = 0, brim = 0;            // ... and how high it is above the hem line
+const CLOTH = 0.021;
 const jacket: Sdf = (x, y, z) => {
   loc(F.torso, x, y, z); const tx = lx, ty = ly, tz = lz;
   let d = tube([[-0.02, .148, .192, 0], [0.12, .142, .186, 0], [0.30, .150, .205, .004], [0.41, .128, .196, 0], [0.475, .088, .112, 0], [0.50, .074, .082, .008]]);
   loc(F.hips, x, y, z); const hy = ly, hx = lx, hz = lz;
   d = smin(d, tube([[-0.30, .176, .224, .016], [-0.04, .168, .212, .012], [0.10, .148, .192, 0], [0.16, .11, .15, 0]]), 0.07);
   // The skirt of the jacket lies over the tops of the thighs.
-  if (hy < 0.12) for (const k of ['f', 'b']) { loc(F['thigh' + k], x, y, z); d = smin(d, seg(lx, ly, lz, [0, -0.04, 0], [0, 0.015, 0], .150, .148), 0.06); }
+  if (hy < 0.20) for (const k of ['f', 'b']) { loc(F['thigh' + k], x, y, z); d = smin(d, seg(lx, ly, lz, [0, -0.04, 0], [0, 0.015, 0], .150, .148) + 0.7 * Math.max(0, hy - 0.02), 0.06); }   // fades out before the waist
   if (!plain && Math.abs(d) < 0.03) {
     const a = Math.atan2(tz, tx), side = Math.abs(Math.sin(a));
     const waist = Math.exp(-(((ty - 0.09) / 0.085) ** 2)), arm = smooth(0.22, 0.40, ty) * side;
-    d -= 0.011 * rolls(ty, a, 2.1, 15, 0.9) * (0.10 + 0.90 * waist);                         // gathers at the waist
+    d -= 0.010 * rolls(ty, a, 2.1, 13, 0.9, 0.10) * (0.10 + 0.90 * waist);                         // gathers at the waist
     d -= 0.009 * rolls(ty * 0.8 + Math.abs(tz) * 0.9, a * 0.5, 5.2, 13, 0.3) * arm;         // pulls from the armpits
     d -= 0.005 * rolls(tz * 0.8, ty * 5, 7.7, 9, 0.5) * smooth(0.02, -0.08, hy);            // soft drape of the skirt
-    d += 0.006 * Math.exp(-(((hy + 0.128) / 0.009) ** 2));                                   // stitched hem
     if (tx > 0) d += 0.004 * Math.exp(-((tz / 0.010) ** 2)) * smooth(0.52, 0.48, ty);        // zip channel
   }
   // Open at the bottom: a shell with cloth thickness, not a plug.
-  d = smax(d, -0.150 - hy - 0.022 * smooth(0.02, -0.12, hx) + 0.05 * Math.max(0, Math.abs(hz) - 0.17), 0.008);
-  d = smax(d, -Math.max(d + 0.021, hy + 0.0), 0.006);
+  const hem = hy + 0.150 + 0.022 * smooth(0.02, -0.12, hx) - 0.012 * smooth(0.12, 0.26, Math.abs(hz));   // height above the hem line
+  if (!plain) d += 0.004 * Math.exp(-(((hem - 0.026) / 0.010) ** 2));                          // stitched hem
+  deep = -d; brim = hem; d = smax(d, -Math.max(d + CLOTH, hy), 0.006); d = smax(d, -hem, 0.016);
   // Chest pocket and hand pockets.
   loc(F.torso, x, y, z);
   const pk = (px: number, py: number, w: number, h: number) => Math.max(Math.abs(tz - px) - w, Math.abs(ty - py) - h);
@@ -200,7 +203,7 @@ function mesh(f: Sdf, lo: number[], hi: number[], h: number) {
   }
   return { pos: P, nor: N, idx: new Uint32Array(idx) };
 }
-type Out = ReturnType<typeof mesh> & { ao: Float32Array; si?: Uint16Array; sw?: Float32Array };
+type Out = ReturnType<typeof mesh> & { ao: Float32Array; deep?: Float32Array; si?: Uint16Array; sw?: Float32Array };
 function shade(m: ReturnType<typeof mesh>, all: Sdf, reach = 1): Out {
   const n = m.pos.length / 3, ao = new Float32Array(n); plain = true;
   for (let i = 0; i < n; i++) {
@@ -224,6 +227,40 @@ function weigh(m: Out, order: string[], segs: [string, number[], number[], numbe
   }
   return m;
 }
+/** The body of the jacket bends over its whole length: hips, waist and chest share it along the height. */
+function trunk(m: Out, order: string[]) {
+  const I = ['hips', 'waist', 'torso'].map(b => order.indexOf(b)), arms = ['upf', 'foref', 'upb', 'foreb'], n = m.pos.length / 3;
+  m.si = new Uint16Array(n * 4); m.sw = new Float32Array(n * 4); m.deep = new Float32Array(n);
+  // Iron the hem: the sampling grid leaves small steps along a thin edge.
+  const P = m.pos, iron = new Float32Array(n), sum = new Float32Array(n * 3), cnt = new Float32Array(n);
+  for (let i = 0; i < n; i++) { brim = 1; jacket(P[i * 3], P[i * 3 + 1], P[i * 3 + 2]); iron[i] = smooth(0.030, 0.012, brim); }
+  const near: number[] = []; for (let t = 0; t < m.idx.length; t += 3) if (iron[m.idx[t]] || iron[m.idx[t + 1]] || iron[m.idx[t + 2]]) near.push(t);
+  for (let pass = 0; pass < 5; pass++) {
+    sum.fill(0); cnt.fill(0);
+    for (const t of near) for (let k = 0; k < 3; k++) { const a = m.idx[t + k], b = m.idx[t + (k + 1) % 3]; if (!iron[a]) continue; cnt[a]++; for (let c = 0; c < 3; c++) sum[a * 3 + c] += P[b * 3 + c]; }
+    const f = 0.5;
+    for (let i = 0; i < n; i++) if (iron[i] && cnt[i]) for (let c = 0; c < 3; c++) P[i * 3 + c] += (sum[i * 3 + c] / cnt[i] - P[i * 3 + c]) * f * iron[i];
+  }
+  sum.fill(0);                                                                                 // and light it by its new shape
+  for (const t of near) { const [a, b, c] = [m.idx[t] * 3, m.idx[t + 1] * 3, m.idx[t + 2] * 3], ux = P[b] - P[a], uy = P[b + 1] - P[a + 1], uz = P[b + 2] - P[a + 2], vx = P[c] - P[a], vy = P[c + 1] - P[a + 1], vz = P[c + 2] - P[a + 2]; for (const q of [a, b, c]) { sum[q] += uy * vz - uz * vy; sum[q + 1] += uz * vx - ux * vz; sum[q + 2] += ux * vy - uy * vx; } }
+  for (let i = 0; i < n; i++) if (iron[i]) { const k = i * 3, l = Math.hypot(sum[k], sum[k + 1], sum[k + 2]) || 1, w = iron[i]; let x = lerp(m.nor[k], sum[k] / l, w), y = lerp(m.nor[k + 1], sum[k + 1] / l, w), z = lerp(m.nor[k + 2], sum[k + 2] / l, w); const h = Math.hypot(x, y, z) || 1; m.nor[k] = x / h; m.nor[k + 1] = y / h; m.nor[k + 2] = z / h; }
+  for (let i = 0; i < n; i++) {
+    const x = m.pos[i * 3], y = m.pos[i * 3 + 1], z = m.pos[i * 3 + 2]; jacket(x, y, z); m.deep[i] = Math.max(deep, 0);
+    loc(F.torso, x, y, z); const near = (r: number) => Math.exp(-Math.max(r, -0.03) / 0.026), trunkAt = seg(lx, ly, lz, [0, -0.10, 0], [0, 0.42, 0], .155, .155), body = near(trunkAt), ty = ly;
+    let best = '', w = 0, w2 = 0, next = '';
+    for (const a of arms) {
+      loc(F[a], x, y, z); const upper = a.startsWith('up'), len = upper ? LEN.UPPER : LEN.FORE, r = upper ? .078 : .068, far = seg(lx, ly, lz, [0, upper ? .02 : 0, 0], [0, len, 0], r, r);
+      // Only the shoulder is shared with the body. The rest of a sleeve just hangs close by and must not tug at the waist.
+      const v = near(far) * Math.max(upper ? smooth(0.55, 0.25, ly / len) : 0, smooth(-0.01, 0.03, trunkAt - far));
+      if (v > w) { next = best; w2 = w; best = a; w = v; } else if (v > w2) { next = a; w2 = v; }
+    }
+    loc(F.hips, x, y, z); const t = clamp(((ly + ty) / 2 + 0.07) / 0.32, 0, 1), s = t * t * (3 - 2 * t), b = [(1 - s) ** 2, 2 * s * (1 - s), s * s];
+    // Four bones at most: high up the hips drop out, low down the second arm bone does.
+    const all: [number, number][] = [[I[0], b[0] * body], [I[1], b[1] * body], [I[2], b[2] * body], [Math.max(order.indexOf(best), 0), w], [Math.max(order.indexOf(next), 0), w2]]; all.sort((p, q) => q[1] - p[1]);
+    let sum = 0; for (let k = 0; k < 4; k++) sum += all[k][1]; for (let k = 0; k < 4; k++) { m.si[i * 4 + k] = all[k][0]; m.sw[i * 4 + k] = all[k][1] / sum; }
+  }
+  return m;
+}
 function box(names: string[], pad: number) {
   const lo = [9, 9, 9], hi = [-9, -9, -9], L: Record<string, number> = { up: LEN.UPPER, fore: LEN.FORE, thigh: LEN.THIGH, shin: LEN.SHIN, torso: 0.55, hips: 0 };
   for (const n of names) { const f = F[n], l = L[n] ?? L[n.slice(0, -1)]; for (let i = 0; i < 3; i++) for (const e of [0, l]) { const p = f.o[i] + f.r[3 + i] * e; lo[i] = Math.min(lo[i], p - pad); hi[i] = Math.max(hi[i], p + pad); } }
@@ -235,9 +272,7 @@ self.onmessage = (e: MessageEvent<SculptJob>) => {
   if (j.part === 'jacket') {
     const [lo, hi] = box(['torso', 'upf', 'foref', 'upb', 'foreb', 'hips'], 0.25);
     const jk = shade(mesh(jacket, lo, hi, 0.0100 * q), jacket); for (let i = 0; i < jk.ao.length; i++) jk.ao[i] = 0.42 + 0.58 * smooth(0.1, 0.95, jk.ao[i]);   // cloth moves, so keep the baked shade light
-    out.jacket = weigh(jk, j.order, [
-      ['hips', [0, -0.06, -0.06], [0, -0.06, 0.06], .15, 0], ['torso', [0, 0.16, 0], [0, 0.42, 0], .155, 0],
-      ['upf', [0, .02, 0], [0, LEN.UPPER, 0], .078, 0], ['foref', [0, 0, 0], [0, LEN.FORE, 0], .068, 0], ['upb', [0, .02, 0], [0, LEN.UPPER, 0], .078, 0], ['foreb', [0, 0, 0], [0, LEN.FORE, 0], .068, 0]], 0.026);
+    out.jacket = trunk(jk, j.order);
   } else if (j.part === 'pants') {
     const [lo, hi] = box(['hips', 'thighf', 'shinf', 'thighb', 'shinb'], 0.21);
     out.pants = weigh(shade(mesh(pants, lo, hi, 0.0115 * q), pants), j.order, [

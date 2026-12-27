@@ -1,17 +1,18 @@
 import * as THREE from 'three';
 import { clamp, lerp, smooth } from '../world/noise';
 import type { Physics } from './physics';
-import { drape, gear, restFrame, wind } from './materials';
+import { drape, gear, jacketShadow, restFrame, wind } from './materials';
 import { BONES, FORE, NEUTRAL, SHIN, solve, THIGH, UPPER, V, type BoneName, type Frame, type Frames, type PoseIn } from './pose';
 import type { Points, Ragdoll, Joint } from './ragdoll';
 import type { Grab } from './tricks';
 import type { Part, SculptJob } from './sculpt.worker';
 
-type Raw = { pos: Float32Array; nor: Float32Array; idx: Uint32Array; ao: Float32Array; si?: Uint16Array; sw?: Float32Array };
+type Raw = { pos: Float32Array; nor: Float32Array; idx: Uint32Array; ao: Float32Array; deep?: Float32Array; si?: Uint16Array; sw?: Float32Array };
 function geo(r: Raw) {
   const g = new THREE.BufferGeometry();
   g.setAttribute('position', new THREE.BufferAttribute(r.pos, 3)); g.setAttribute('normal', new THREE.BufferAttribute(r.nor, 3));
   g.setAttribute('aAo', new THREE.BufferAttribute(r.ao, 1)); g.setIndex(new THREE.BufferAttribute(r.idx, 1));
+  if (r.deep) g.setAttribute('aDeep', new THREE.BufferAttribute(r.deep, 1));
   if (r.si && r.sw) { g.setAttribute('skinIndex', new THREE.BufferAttribute(r.si, 4)); g.setAttribute('skinWeight', new THREE.BufferAttribute(r.sw, 4)); }
   return g;
 }
@@ -54,7 +55,7 @@ function highback() {
 
 export class Rider {
   root = new THREE.Group(); board = new THREE.Group(); body = new THREE.Group();
-  private bones = {} as Record<BoneName, THREE.Bone>;
+  private bones = {} as Record<BoneName, THREE.Bone>; private waist = new THREE.Bone();
   private crouch = 0.35; private crouchV = 0; private sway = 0; private swayV = 0; private swayUp = 0; private swayUpV = 0;
   private bodyLean = 0; private leanV = 0; private look = 0; private idle = 1; private tuck = 0; private air = 0; private sink = 0;
   private q = new THREE.Quaternion(); private up = V(0, 1, 0); private grab = 0; private kind: Grab = 'Indy'; private grind = 0; private mir = 0; private flipV = 0; private now: Frames | null = null;
@@ -68,15 +69,17 @@ export class Rider {
     const raws: Record<string, Raw> = {}, parts: Part[] = ['jacket', 'pants', 'head', 'glove', 'boot'];
     await Promise.all([0, 1, 2].map(() => new Promise<void>((ok, bad) => {
       const w = new Worker(new URL('./sculpt.worker.ts', import.meta.url), { type: 'module' });
-      const feed = () => { const part = parts.shift(); if (!part) { w.terminate(); return ok(); } w.postMessage({ part, frames, len: { THIGH, SHIN, UPPER, FORE }, order: [...BONES], fine } satisfies SculptJob); };
+      const feed = () => { const part = parts.shift(); if (!part) { w.terminate(); return ok(); } w.postMessage({ part, frames, len: { THIGH, SHIN, UPPER, FORE }, order: [...BONES, 'waist'], fine } satisfies SculptJob); };
       w.onmessage = e => { Object.assign(raws, e.data); feed(); }; w.onerror = e => bad(new Error(e.message || 'Rider could not be built')); feed();
     })));
 
     for (const b of BONES) { const o = new THREE.Bone(); o.position.copy(rest[b].p); o.quaternion.copy(rest[b].q); this.bones[b] = o; this.body.add(o); }
     const inv = BONES.map(b => new THREE.Matrix4().compose(rest[b].p, rest[b].q, V(1, 1, 1)).invert());
-    const skeleton = new THREE.Skeleton(BONES.map(b => this.bones[b]), inv);
+    // Half way between hips and chest, so the jacket bends and twists over its whole length.
+    this.bend(); this.body.add(this.waist); inv.push(new THREE.Matrix4().compose(this.waist.position, this.waist.quaternion, V(1, 1, 1)).invert());
+    const skeleton = new THREE.Skeleton([...BONES.map(b => this.bones[b]), this.waist], inv);
     for (const k of ['jacket', 'pants'] as const) {
-      const s = new THREE.SkinnedMesh(geo(raws[k]), gear(k, { cloth: true })); s.bind(skeleton, new THREE.Matrix4()); s.castShadow = s.receiveShadow = true; s.frustumCulled = false; this.body.add(s);
+      const s = new THREE.SkinnedMesh(geo(raws[k]), gear(k, { cloth: true })); s.bind(skeleton, new THREE.Matrix4()); s.castShadow = s.receiveShadow = true; s.frustumCulled = false; if (k === 'jacket') s.customDepthMaterial = jacketShadow(); this.body.add(s);
     }
     const add = (g: THREE.BufferGeometry, m: THREE.Material, to: THREE.Object3D) => { const o = new THREE.Mesh(g, m); o.castShadow = to !== this.bones.head || g === big; o.receiveShadow = true; to.add(o); return o; };
     const big = geo(raws.helmet); add(geo(raws.face), gear('knit'), this.bones.head); add(big, gear('helmet'), this.bones.head);
@@ -140,7 +143,8 @@ export class Rider {
     this.now = fr; for (const b of BONES) { this.bones[b].position.copy(fr[b].p); this.bones[b].quaternion.copy(fr[b].q); }
     drape.swing.value.set(-m * this.sway * 0.10 - 0.012 * spd, 0.05 * clamp(this.swayUp, -0.2, 1) + 0.05 * this.air * clamp(-p.v.y / 8, -0.3, 1), 0.035 * spd * m); this.lay();
   }
-  private lay() { drape.up.value.set(0, 1, 0).applyQuaternion(this.bones.hips.quaternion); (['f', 'b'] as const).forEach((k, i) => { const b = this.bones[`thigh${k}`], [a, e] = [drape.legs.value[i * 2], drape.legs.value[i * 2 + 1]]; a.copy(b.position); e.set(0, THIGH, 0).applyQuaternion(b.quaternion).add(b.position); }); }
+  private bend() { const { hips: h, torso: t } = this.bones; this.waist.position.lerpVectors(h.position, t.position, 0.5); this.waist.quaternion.slerpQuaternions(h.quaternion, t.quaternion, 0.5); }
+  private lay() { this.bend(); drape.up.value.set(0, 1, 0).applyQuaternion(this.bones.hips.quaternion); (['f', 'b'] as const).forEach((k, i) => { const b = this.bones[`thigh${k}`], [a, e] = [drape.legs.value[i * 2], drape.legs.value[i * 2 + 1]]; a.copy(b.position); e.set(0, THIGH, 0).applyQuaternion(b.quaternion).add(b.position); }); }
   /** Where every joint is right now, for handing over to the falling body. */
   points(): Points {
     this.root.updateMatrixWorld(true); const f = this.now!, M = this.body.matrixWorld, B = this.board.matrixWorld, at = (fr: Frame, x = 0, y = 0, z = 0) => V(x, y, z).applyQuaternion(fr.q).add(fr.p).applyMatrix4(M);
